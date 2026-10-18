@@ -269,6 +269,7 @@ func (p *LgpParser) ParseStream(ctx context.Context, file *os.File, recordChan c
 	var record strings.Builder
 	depth := 0
 	quoted := false
+	padding := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -277,8 +278,16 @@ func (p *LgpParser) ParseStream(ctx context.Context, file *os.File, recordChan c
 		for _, b := range chunk {
 			position++
 			if depth == 0 {
+				// Заполнитель между записями подтверждается следующей полной записью;
+				// до этого checkpoint остается перед ним для повторного чтения после EOF.
+				if b == 0 {
+					padding = true
+					continue
+				}
 				if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ',' {
-					p.checkpoint = position
+					if !padding {
+						p.checkpoint = position
+					}
 					continue
 				}
 				if b != '{' {
@@ -311,8 +320,14 @@ func (p *LgpParser) ParseStream(ctx context.Context, file *os.File, recordChan c
 			if depth != 0 {
 				continue
 			}
+			if padding && !recordStart.MatchString(record.String()) {
+				return fmt.Errorf("invalid LGP header after structural padding at checkpoint %d", p.checkpoint)
+			}
 			event, err := p.parseRecord(record.String())
 			if err != nil {
+				if padding {
+					return fmt.Errorf("invalid LGP record after structural padding at checkpoint %d", p.checkpoint)
+				}
 				log.Warn().Err(err).Int64("offset", position).Msg("Failed to parse complete LGP record, skipping")
 			} else {
 				select {
@@ -325,6 +340,7 @@ func (p *LgpParser) ParseStream(ctx context.Context, file *os.File, recordChan c
 				}
 			}
 			record.Reset()
+			padding = false
 			p.checkpoint = position
 			if offsetCallback != nil && count > 0 && count%100000 == 0 {
 				if err := offsetCallback(p.checkpoint, count, lastTimestamp); err != nil {
