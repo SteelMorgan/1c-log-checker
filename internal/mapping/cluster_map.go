@@ -22,6 +22,7 @@ type InfobaseInfo struct {
 
 // ClusterMap maps GUIDs to human-readable names
 type ClusterMap struct {
+	Targets   map[string]SourceTarget `yaml:"targets"`
 	Clusters  map[string]ClusterInfo  `yaml:"clusters"`
 	Infobases map[string]InfobaseInfo `yaml:"infobases"`
 }
@@ -74,4 +75,3 @@ func (cm *ClusterMap) GetClusterGUIDForInfobase(infobaseGUID string) string {
 	}
 	return "" // Unknown
 }
-

@@ -49,6 +49,9 @@ func getLevelVariants(level string) []string {
 
 // GetEventLog retrieves event log records
 func (h *EventLogHandler) GetEventLog(ctx context.Context, params EventLogParams) (string, error) {
+	if err := h.clusterMap.ValidateSelection(params.SourceID, params.ClusterGUID, params.InfobaseGUID); err != nil {
+		return "", err
+	}
 	// Force output to stderr
 	fmt.Fprintf(os.Stderr, "[STEP 9] GetEventLog: ENTRY - cluster=%s, infobase=%s, level=%s, mode=%s, from=%v, to=%v, limit=%d\n",
 		params.ClusterGUID, params.InfobaseGUID, params.Level, params.Mode, params.From, params.To, params.Limit)
@@ -156,12 +159,12 @@ func (h *EventLogHandler) GetEventLog(ctx context.Context, params EventLogParams
 				comment,
 				metadata_presentation
 			FROM logs.event_log
-			WHERE cluster_guid = ? AND infobase_guid = ?
+			WHERE has(?, cluster_guid) AND infobase_guid = ?
 		`
 
 		// Build args
 		args := []interface{}{
-			params.ClusterGUID,
+			h.clusterMap.EventClusterIDs(params.ClusterGUID, params.InfobaseGUID),
 			params.InfobaseGUID,
 		}
 
@@ -324,12 +327,12 @@ func (h *EventLogHandler) GetEventLog(ctx context.Context, params EventLogParams
 				primary_port,
 				secondary_port
 			FROM logs.event_log
-			WHERE cluster_guid = ? AND infobase_guid = ?
+			WHERE has(?, cluster_guid) AND infobase_guid = ?
 		`
 
 		// Build args
 		args := []interface{}{
-			params.ClusterGUID,
+			h.clusterMap.EventClusterIDs(params.ClusterGUID, params.InfobaseGUID),
 			params.InfobaseGUID,
 		}
 
@@ -522,6 +525,7 @@ func min(a, b int) int {
 
 // EventLogParams defines parameters for get_event_log tool
 type EventLogParams struct {
+	SourceID     string
 	ClusterGUID  string
 	InfobaseGUID string
 	From         time.Time

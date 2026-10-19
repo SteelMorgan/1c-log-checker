@@ -1,0 +1,18 @@
+# Слить targets с действующим cluster_map.yaml; existing clusters/infobases сохранить.
+# UUID ниже — существующие technical bindings; native paths подтверждает infra owner.
+targets:
+  dev:
+    clusters: [0de031da-e8d9-43de-bb39-7c8bd4d9855c]
+    event_root: /mnt/srvinfo
+    config_dir: /app/techlog-config
+    native_techlog_root: /var/log/techlog
+    parser_techlog_root: /mnt/techlog
+    config_writable: false # Включать только после проверки существующего DEV RW mount.
+  prod:
+    clusters: [2fe5068d-96ce-40c9-a7b4-2b6d9a5d0e69]
+    event_root: /mnt/prod/srvinfo
+    config_dir: /app/prod-techlog-config
+    # Реальные native/output/export paths ещё не квалифицированы; не придумывать их.
+    config_writable: false
+    legacy_aliases:
+      7172f739-cc38-44c1-b63d-163906f91884: [reg_1541]

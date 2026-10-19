@@ -48,6 +48,9 @@ func NewTechLogHandler(ch *clickhouse.Client, clusterMap *mapping.ClusterMap) *T
 
 // GetTechLog retrieves tech log records
 func (h *TechLogHandler) GetTechLog(ctx context.Context, params TechLogParams) (string, error) {
+	if err := h.clusterMap.ValidateSelection(params.SourceID, params.ClusterGUID, params.InfobaseGUID); err != nil {
+		return "", err
+	}
 	// Start span for the entire operation
 	ctx, span := startSpan(ctx, "handlers.GetTechLog",
 		attribute.String("handler", "tech_log"),
@@ -253,6 +256,7 @@ func (h *TechLogHandler) GetTechLog(ctx context.Context, params TechLogParams) (
 
 // TechLogParams defines parameters for get_tech_log tool
 type TechLogParams struct {
+	SourceID     string
 	ClusterGUID  string
 	InfobaseGUID string
 	From         time.Time
@@ -261,4 +265,3 @@ type TechLogParams struct {
 	Mode         string // minimal or full
 	Limit        int    // Max records to return
 }
-

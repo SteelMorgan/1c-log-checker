@@ -35,6 +35,7 @@ type Config struct {
 	// MCP settings
 	MCPPort          int
 	ClusterMapPath   string // Path to cluster_map.yaml (used only by MCP server, not parser)
+	SourcesFile      string
 	TechLogConfigDir string // Directory for logcfg.xml file (mounted from host)
 
 	// Retry settings
@@ -78,6 +79,7 @@ func Load() (*Config, error) {
 		BatchFlushTimeout:   getEnvInt("BATCH_FLUSH_TIMEOUT", 1000),
 
 		MCPPort:          getEnvInt("MCP_PORT", 8080),
+		SourcesFile:      getEnv("ONEC_SOURCES_FILE", ""),
 		ClusterMapPath:   getEnv("CLUSTER_MAP_PATH", "configs/cluster_map.yaml"),
 		TechLogConfigDir: getEnv("TECHLOG_CONFIG_DIR", "/app/configs/techlog"), // Default inside container
 

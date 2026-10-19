@@ -19,6 +19,7 @@ import (
 	"github.com/SteelMorgan/1c-log-checker/internal/domain"
 	"github.com/SteelMorgan/1c-log-checker/internal/logreader"
 	"github.com/SteelMorgan/1c-log-checker/internal/logreader/eventlog"
+	"github.com/SteelMorgan/1c-log-checker/internal/mapping"
 	"github.com/SteelMorgan/1c-log-checker/internal/metrics"
 	"github.com/SteelMorgan/1c-log-checker/internal/offset"
 	"github.com/SteelMorgan/1c-log-checker/internal/queue"
@@ -197,6 +198,22 @@ func (s *ParserService) Start(ctx context.Context) error {
 				if err := eventlog.InitializeTailRoots(ctx, store, s.cfg.InitialOffsetRoots, locations); err != nil {
 					return fmt.Errorf("initialize eventlog tail: %w", err)
 				}
+			}
+			// Каноническая атрибуция из trusted source/IB mapping до записи новых строк.
+			cm, mapErr := mapping.LoadClusterMap(s.cfg.ClusterMapPath)
+			if mapErr != nil {
+				return fmt.Errorf("load ingest source mapping: %w", mapErr)
+			}
+			if _, mapErr = mapping.NewSourceRegistry(cm, s.cfg.SourcesFile, s.cfg.TechLogConfigDir, s.cfg.TechLogDirs); mapErr != nil {
+				return mapErr
+			}
+			for i := range locations {
+				canonical, e := cm.CanonicalCluster(locations[i].BasePath, locations[i].InfobaseGUID, locations[i].ClusterGUID)
+				if e != nil {
+					return e
+				}
+				locations[i].ClusterGUID = canonical
+				locations[i].ClusterName = cm.GetClusterName(canonical)
 			}
 			// Start reader for each location
 			for _, loc := range locations {

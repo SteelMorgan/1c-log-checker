@@ -1,0 +1,22 @@
+# Отдельный optional overlay; не заменяет существующий foreign compose.sources.yml.
+# External volume предварительно содержит merged cluster_map.yaml и sources.registry.conf.
+services:
+  mcp-server:
+    environment:
+      CLUSTER_MAP_PATH: /app/configs/cluster_map.yaml
+      ONEC_SOURCES_FILE: /app/configs/sources.registry.conf
+    volumes:
+      - type: volume
+        source: onec-log-checker-config
+        target: /app/configs
+        read_only: true
+        volume:
+          nocopy: true
+  log-parser:
+    environment:
+      CLUSTER_MAP_PATH: /app/configs/cluster_map.yaml
+      ONEC_SOURCES_FILE: /run/onec-access/sources.conf
+volumes:
+  onec-log-checker-config:
+    external: true
+    name: onec-log-checker-config

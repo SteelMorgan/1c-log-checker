@@ -354,6 +354,13 @@ func (m *MCPProtocol) handleToolCall(ctx context.Context, req *MCPRequest) error
 
 func (m *MCPProtocol) handleGetEventLogTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	params := handlers.EventLogParams{}
+	if v, exists := args["source_id"]; exists {
+		id, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("INVALID_SOURCE_ID")
+		}
+		params.SourceID = id
+	}
 
 	if v, ok := args["cluster_guid"].(string); ok {
 		params.ClusterGUID = v
@@ -417,6 +424,13 @@ func (m *MCPProtocol) handleGetEventLogTool(ctx context.Context, args map[string
 
 func (m *MCPProtocol) handleGetTechLogTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	params := handlers.TechLogParams{}
+	if v, exists := args["source_id"]; exists {
+		id, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("INVALID_SOURCE_ID")
+		}
+		params.SourceID = id
+	}
 
 	if v, ok := args["cluster_guid"].(string); ok {
 		params.ClusterGUID = v
@@ -492,51 +506,26 @@ func (m *MCPProtocol) handleConfigureTechLogTool(ctx context.Context, args map[s
 		params.ConfigPath = v
 	}
 
-	return m.server.configureTechHandler.ConfigureTechLog(ctx, params)
+	if params.Format == "" {
+		params.Format = "text"
+	}
+	return m.server.techConfigOperation(ctx, "configure", args, params)
 }
 
 func (m *MCPProtocol) handleSaveTechLogTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	configPath := ""
-	if v, ok := args["config_path"].(string); ok {
-		configPath = v
-	}
-	err := m.server.saveTechHandler.SaveTechLog(ctx, configPath)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"status": "saved", "config_path": configPath}, nil
+	return m.server.techConfigOperation(ctx, "save", args, handlers.ConfigureTechLogParams{})
 }
 
 func (m *MCPProtocol) handleRestoreTechLogTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	configPath := ""
-	if v, ok := args["config_path"].(string); ok {
-		configPath = v
-	}
-	err := m.server.restoreTechHandler.RestoreTechLog(ctx, configPath)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"status": "restored", "config_path": configPath}, nil
+	return m.server.techConfigOperation(ctx, "restore", args, handlers.ConfigureTechLogParams{})
 }
 
 func (m *MCPProtocol) handleDisableTechLogTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	configPath := ""
-	if v, ok := args["config_path"].(string); ok {
-		configPath = v
-	}
-	err := m.server.disableTechHandler.DisableTechLog(ctx, configPath)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"status": "disabled", "config_path": configPath}, nil
+	return m.server.techConfigOperation(ctx, "disable", args, handlers.ConfigureTechLogParams{})
 }
 
 func (m *MCPProtocol) handleGetTechLogConfigTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	configPath := ""
-	if v, ok := args["config_path"].(string); ok {
-		configPath = v
-	}
-	return m.server.getTechCfgHandler.GetTechLogConfig(ctx, configPath)
+	return m.server.techConfigOperation(ctx, "get", args, handlers.ConfigureTechLogParams{})
 }
 
 func (m *MCPProtocol) handleGetActualLogTimestampTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {

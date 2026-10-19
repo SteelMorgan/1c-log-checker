@@ -1,0 +1,5 @@
+# Sanitized MCP registry: только existing ID/local_root имеют значение для Go resolver.
+# Infra owner генерирует из действующего parser sources.conf с теми же ID/local_root.
+# Не использовать этот sanitized файл как parser SSHFS manifest; ключей/хостов здесь нет.
+dev|unused|22|unused|/unused|/unused|||/mnt
+prod|unused|22|unused|/unused|/unused|||/mnt/prod

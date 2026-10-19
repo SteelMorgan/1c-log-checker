@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/SteelMorgan/1c-log-checker/internal/clickhouse"
@@ -19,6 +18,7 @@ import (
 
 // Server implements MCP protocol server
 type Server struct {
+	sources     *mapping.SourceRegistry
 	cfg         *config.Config
 	httpServer  *http.Server
 	chClient    *clickhouse.Client
@@ -77,6 +77,11 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		}
 	}
 
+	sources, err := mapping.NewSourceRegistry(clusterMap, cfg.SourcesFile, cfg.TechLogConfigDir, cfg.TechLogDirs)
+	if err != nil {
+		return nil, err
+	}
+
 	// Initialize handlers
 	eventLogHandler := handlers.NewEventLogHandler(chClient, clusterMap)
 	techLogHandler := handlers.NewTechLogHandler(chClient, clusterMap)
@@ -91,6 +96,7 @@ func NewServer(cfg *config.Config) (*Server, error) {
 	rateLimiter := ratelimit.NewLimiter(100, 20)
 
 	return &Server{
+		sources:                      sources,
 		cfg:                          cfg,
 		chClient:                     chClient,
 		clusterMap:                   clusterMap,
@@ -234,6 +240,7 @@ func (s *Server) handleGetEventLog(w http.ResponseWriter, r *http.Request) {
 
 	// Parse JSON request body
 	var req struct {
+		SourceID     string `json:"source_id,omitempty"`
 		ClusterGUID  string `json:"cluster_guid"`
 		InfobaseGUID string `json:"infobase_guid"`
 		From         string `json:"from"`
@@ -263,6 +270,7 @@ func (s *Server) handleGetEventLog(w http.ResponseWriter, r *http.Request) {
 
 	// Build parameters
 	params := handlers.EventLogParams{
+		SourceID:     req.SourceID,
 		ClusterGUID:  req.ClusterGUID,
 		InfobaseGUID: req.InfobaseGUID,
 		From:         fromTime,
@@ -302,6 +310,7 @@ func (s *Server) handleGetTechLog(w http.ResponseWriter, r *http.Request) {
 
 	// Parse JSON request body
 	var req struct {
+		SourceID     string `json:"source_id,omitempty"`
 		ClusterGUID  string `json:"cluster_guid"`
 		InfobaseGUID string `json:"infobase_guid"`
 		From         string `json:"from"`
@@ -331,6 +340,7 @@ func (s *Server) handleGetTechLog(w http.ResponseWriter, r *http.Request) {
 
 	// Build parameters
 	params := handlers.TechLogParams{
+		SourceID:     req.SourceID,
 		ClusterGUID:  req.ClusterGUID,
 		InfobaseGUID: req.InfobaseGUID,
 		From:         fromTime,
@@ -362,227 +372,49 @@ func (s *Server) handleGetTechLog(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(result))
 }
 
+func (s *Server) httpTechConfig(w http.ResponseWriter, r *http.Request, op string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", 405)
+		return
+	}
+	var args map[string]interface{}
+	if e := json.NewDecoder(r.Body).Decode(&args); e != nil {
+		http.Error(w, "Invalid JSON", 400)
+		return
+	}
+	var result interface{}
+	var e error
+	if op == "configure" {
+		result, e = (&MCPProtocol{server: s}).handleConfigureTechLogTool(r.Context(), args)
+	} else {
+		result, e = s.techConfigOperation(r.Context(), op, args, handlers.ConfigureTechLogParams{})
+	}
+	if e != nil {
+		http.Error(w, e.Error(), 400)
+		return
+	}
+	if xml, ok := result.(string); ok {
+	w.Header().Set("Content-Type", "application/xml")
+		w.Write([]byte(xml))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(result)
+	}
 func (s *Server) handleConfigureTechLog(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
+	s.httpTechConfig(w, r, "configure")
 	}
-
-	// Parse JSON request body
-	var req struct {
-		ClusterGUID  string   `json:"cluster_guid"`
-		InfobaseGUID string   `json:"infobase_guid"`
-		Location     string   `json:"location"`
-		ConfigPath   string   `json:"config_path,omitempty"`
-		History      int      `json:"history"`
-		Format       string   `json:"format,omitempty"`
-		Events       []string `json:"events"`
-		Properties   []string `json:"properties,omitempty"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("Invalid JSON: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	// Build parameters
-	params := handlers.ConfigureTechLogParams{
-		ClusterGUID:  req.ClusterGUID,
-		InfobaseGUID: req.InfobaseGUID,
-		Location:     req.Location,
-		ConfigPath:   req.ConfigPath,
-		History:      req.History,
-		Format:       req.Format,
-		Events:       req.Events,
-		Properties:   req.Properties,
-	}
-
-	// Set default format if not provided
-	if params.Format == "" {
-		params.Format = "text"
-	}
-
-	// Call handler
-	result, err := s.configureTechHandler.ConfigureTechLog(r.Context(), params)
-	if err != nil {
-		// Return validation error with details
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"error":   "Configuration validation failed",
-			"message": err.Error(),
-		})
-		return
-	}
-
-	// Return XML configuration
-	w.Header().Set("Content-Type", "application/xml")
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(result))
-}
-
-func (s *Server) handleDisableTechLog(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	// Parse JSON request body
-	var req struct {
-		ConfigPath string `json:"config_path"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("Invalid JSON: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	// configPath is optional - handler will use default from config
-	configPath := req.ConfigPath
-
-	// Call handler
-	if err := s.disableTechHandler.DisableTechLog(r.Context(), configPath); err != nil {
-		log.Error().Err(err).Msg("Failed to disable tech log")
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"error":   "Failed to disable tech log",
-			"message": err.Error(),
-		})
-		return
-	}
-
-	// Return success
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":  "success",
-		"message": "Tech log disabled",
-		"path":    configPath,
-	})
-}
-
 func (s *Server) handleSaveTechLog(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
+	s.httpTechConfig(w, r, "save")
 	}
-
-	// Parse JSON request body
-	var req struct {
-		ConfigPath string `json:"config_path,omitempty"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("Invalid JSON: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	// configPath is optional - handler will use default from config
-	configPath := req.ConfigPath
-
-	// Call handler
-	if err := s.saveTechHandler.SaveTechLog(r.Context(), configPath); err != nil {
-		log.Error().Err(err).Msg("Failed to save tech log")
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"error":   "Failed to save tech log",
-			"message": err.Error(),
-		})
-		return
-	}
-
-	// Return success
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":  "success",
-		"message": "Tech log config saved as .OLD",
-		"path":    configPath,
-	})
-}
-
 func (s *Server) handleRestoreTechLog(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	// Parse JSON request body
-	var req struct {
-		ConfigPath string `json:"config_path,omitempty"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("Invalid JSON: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	// configPath is optional - handler will use default from config
-	configPath := req.ConfigPath
-
-	// Call handler
-	if err := s.restoreTechHandler.RestoreTechLog(r.Context(), configPath); err != nil {
-		log.Error().Err(err).Msg("Failed to restore tech log")
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"error":   "Failed to restore tech log",
-			"message": err.Error(),
-		})
-		return
-	}
-
-	// Return success
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":  "success",
-		"message": "Tech log config restored from .OLD",
-		"path":    configPath,
-	})
+	s.httpTechConfig(w, r, "restore")
 }
-
+func (s *Server) handleDisableTechLog(w http.ResponseWriter, r *http.Request) {
+	s.httpTechConfig(w, r, "disable")
+	}
 func (s *Server) handleGetTechLogConfig(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	// Parse JSON request body
-	var req struct {
-		ConfigPath string `json:"config_path,omitempty"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("Invalid JSON: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	// Use default path if not provided
-	configPath := req.ConfigPath
-	if configPath == "" {
-		configPath = filepath.Join(s.cfg.TechLogConfigDir, "logcfg.xml")
-	}
-
-	// Call handler
-	result, err := s.getTechCfgHandler.GetTechLogConfig(r.Context(), configPath)
-	if err != nil {
-		log.Error().Err(err).Msg("Failed to get tech log config")
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"error":   "Failed to read tech log config",
-			"message": err.Error(),
-		})
-		return
-	}
-
-	// Return XML content
-	w.Header().Set("Content-Type", "application/xml")
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(result))
+	s.httpTechConfig(w, r, "get")
 }
 
 func (s *Server) handleGetActualLogTimestamp(w http.ResponseWriter, r *http.Request) {
