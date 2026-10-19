@@ -26,26 +26,26 @@ func (h *RestoreTechLogHandler) RestoreTechLog(ctx context.Context, configPath s
 		configPath = filepath.Join(h.configDir, "logcfg.xml")
 	}
 
-	// Build backup path
-	backupPath := configPath + ".OLD"
-
-	// Check if backup file exists
-	if _, err := os.Stat(backupPath); os.IsNotExist(err) {
-		return fmt.Errorf("backup file not found: %s (nothing to restore)", backupPath)
+	present, absent, err := techLogBackupState(configPath)
+	if err != nil {
+		return err
 	}
-
-	// Remove current config file if exists
-	if _, err := os.Stat(configPath); err == nil {
-		if err := os.Remove(configPath); err != nil {
-			return fmt.Errorf("failed to remove current config file: %w", err)
+	if absent {
+		marker, err := os.ReadFile(configPath + ".OLD.absent")
+		if err != nil {
+			return err
 		}
+		if string(marker) != absentTechLogMarker {
+			return fmt.Errorf("INVALID_ABSENCE_BACKUP")
+		}
+		if err = os.Remove(configPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return os.Remove(configPath + ".OLD.absent")
 	}
-
-	// Rename backup file to config file
-	if err := os.Rename(backupPath, configPath); err != nil {
-		return fmt.Errorf("failed to rename backup file: %w", err)
+	if !present {
+		return fmt.Errorf("BACKUP_NOT_FOUND")
 	}
-
-	return nil
+	// POSIX rename заменяет current без предварительного удаления; при ошибке backup остаётся.
+	return os.Rename(configPath+".OLD", configPath)
 }
-

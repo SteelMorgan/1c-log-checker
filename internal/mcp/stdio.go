@@ -324,6 +324,12 @@ func (m *MCPProtocol) handleToolCall(ctx context.Context, req *MCPRequest) error
 	var resultText string
 	if str, ok := result.(string); ok {
 		resultText = str
+	} else if absent, ok := result.(absentTechLogConfig); ok {
+		encoded, err := json.Marshal(absent)
+		if err != nil {
+			return err
+		}
+		resultText = string(encoded)
 	} else {
 		resultText = fmt.Sprintf("%v", result)
 	}
@@ -468,6 +474,13 @@ func (m *MCPProtocol) handleGetTechLogTool(ctx context.Context, args map[string]
 
 func (m *MCPProtocol) handleConfigureTechLogTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	params := handlers.ConfigureTechLogParams{}
+	if raw, exists := args["process"]; exists {
+		process, ok := raw.(string)
+		if !ok || process != "rphost" {
+			return nil, fmt.Errorf("INVALID_PROCESS_FILTER")
+		}
+		params.Process = process
+	}
 
 	if v, ok := args["cluster_guid"].(string); ok {
 		params.ClusterGUID = v

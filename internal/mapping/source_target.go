@@ -165,7 +165,7 @@ func resolvedConfigPath(id string, t SourceTarget, path string) (string, SourceT
 	if e != nil || !within(root, real) {
 		return "", t, "", fmt.Errorf("FOREIGN_CONFIG_PATH")
 	}
-	for _, file := range []string{path, path + ".OLD"} {
+	for _, file := range []string{path, path + ".OLD", path + ".OLD.absent"} {
 		st, e := os.Lstat(file)
 		if e == nil && st.Mode()&os.ModeSymlink != 0 {
 			return "", t, "", fmt.Errorf("CONFIG_SYMLINK_NOT_ALLOWED")

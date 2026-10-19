@@ -18,15 +18,14 @@ func NewGetTechLogConfigHandler() *GetTechLogConfigHandler {
 func (h *GetTechLogConfigHandler) GetTechLogConfig(ctx context.Context, configPath string) (string, error) {
 	// Check if file exists
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		return "", fmt.Errorf("config file not found: %s", configPath)
+		return "", fmt.Errorf("config file not found: %w", err)
 	}
-	
+
 	// Read file content
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read config: %w", err)
 	}
-	
+
 	return string(data), nil
 }
-

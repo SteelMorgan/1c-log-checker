@@ -116,7 +116,7 @@
     },
     {
       "name": "logc_configure_techlog",
-      "description": "Generate logcfg.xml configuration for 1C technical log.\n\n⚠️ CRITICAL: Before calling this tool, agent MUST read GUIDs from './configs/cluster_map.yaml' file:\n1. Read './configs/cluster_map.yaml' using the Read tool\n2. Extract cluster_guid from the 'clusters' section\n3. Extract infobase_guid from the 'infobases' section\n4. Use these exact GUID values in your tool call (NEVER use placeholder values)\n\nThis tool creates XML configuration content that can be saved to logcfg.xml file to enable technical logging.\n\nIMPORTANT: The 'location' attribute in config XML MUST follow the pattern:\n<base_path>/<cluster_guid>/<infobase_guid>\n\nExample:\n<log location=\"D:\\TechLogs\\b0881663-f2a7-4195-b7a2-f7f8e6c3a8f3\\d723aefd-7992-420d-b5f9-a273fd4146be\">\n\nThe tool will validate this structure and return an error if it doesn't match.\n\nCommon use cases:\n- Error tracking: events=['EXCP', 'QERR', 'EXCPCNTX']\n- Performance analysis: events=['DBMSSQL', 'SDBL'], properties=['sql', 'planSQLText', 'duration', 'Rows']\n- Lock investigation: events=['TLOCK', 'TTIMEOUT', 'TDEADLOCK', 'CONN', 'SESN']\n\nIMPORTANT: Technical logging generates large files. Always:\n- Set reasonable history (12-48 hours max)\n- Enable only needed events\n- Disable logging after debugging (use disable_techlog)\n\nExample workflow:\n1. Read './configs/cluster_map.yaml' to get cluster_guid and infobase_guid\n2. Call: configure_techlog(cluster_guid='...', infobase_guid='...', location='D:\\\\TechLogs\\\\<cluster_guid>\\\\<infobase_guid>', history=24, events=['EXCP', 'QERR'], properties=['all'])\n3. Save returned XML to: C:\\\\Program Files\\\\1cv8\\\\conf\\\\logcfg.xml\n4. Проверить применение без рестарта 1С\n5. After debugging → call disable_techlog\\nВсе операции используют настроенный target source_id; конфигурация требует явного RW binding выбранного сервера.",
+      "description": "Generate logcfg.xml configuration for 1C technical log.\n\n⚠️ CRITICAL: Before calling this tool, agent MUST read GUIDs from './configs/cluster_map.yaml' file:\n1. Read './configs/cluster_map.yaml' using the Read tool\n2. Extract cluster_guid from the 'clusters' section\n3. Extract infobase_guid from the 'infobases' section\n4. Use these exact GUID values in your tool call (NEVER use placeholder values)\n\nThis tool creates XML configuration content that can be saved to logcfg.xml file to enable technical logging.\n\nIMPORTANT: The 'location' attribute in config XML MUST follow the pattern:\n<base_path>/<cluster_guid>/<infobase_guid>\n\nExample:\n<log location=\"D:\\TechLogs\\b0881663-f2a7-4195-b7a2-f7f8e6c3a8f3\\d723aefd-7992-420d-b5f9-a273fd4146be\">\n\nThe tool will validate this structure and return an error if it doesn't match.\n\nCommon use cases:\n- Error tracking: events=['EXCP', 'QERR', 'EXCPCNTX']\n- Performance analysis: events=['DBMSSQL', 'SDBL'], properties=['sql', 'planSQLText', 'duration', 'Rows']\n- Lock investigation: events=['TLOCK', 'TTIMEOUT', 'TDEADLOCK', 'CONN', 'SESN']\n\nIMPORTANT: Technical logging generates large files. Always:\n- Set reasonable history (12-48 hours max)\n- Enable only needed events\n- Disable logging after debugging (use disable_techlog)\n\nExample workflow:\n1. Read './configs/cluster_map.yaml' to get cluster_guid and infobase_guid\n2. Call: configure_techlog(cluster_guid='...', infobase_guid='...', location='D:\\\\TechLogs\\\\<cluster_guid>\\\\<infobase_guid>', history=24, events=['EXCP', 'QERR'], properties=['all'])\n3. Save returned XML to: C:\\\\Program Files\\\\1cv8\\\\conf\\\\logcfg.xml\n4. Проверить применение без рестарта 1С\n5. After debugging → call disable_techlog\\nВсе операции используют настроенный target source_id; конфигурация требует явного RW binding выбранного сервера.\\nprocess=rphost добавляет AND eq к каждому событию; UUID output path не фильтрует события IB. Используйте явные properties; replacement sections сохраняется, merge не выполняется.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -172,6 +172,13 @@
           "source_id": {
             "type": "string",
             "description": "ID существующего настроенного источника (dev/prod). Не host. Неизвестный источник не переключается на DEV."
+          },
+          "process": {
+            "type": "string",
+            "enum": [
+              "rphost"
+            ],
+            "description": "Необязательный native process AND-фильтр. Пропуск сохраняет прежний фильтр событий. Configure заменяет XML целиком; сначала save, после capture restore. Автоexpiry нет."
           }
         },
         "required": [
@@ -212,7 +219,7 @@
     },
     {
       "name": "logc_get_techlog_config",
-      "description": "Read current technical log configuration from logcfg.xml.\n\nUse this to:\n- Check current logging settings\n- Verify configuration before changes\n- Understand what is currently being logged\n\nExample workflow:\n1. Call: logc_get_techlog_config(config_path='C:\\\\Program Files\\\\1cv8\\\\conf\\\\logcfg.xml')\n2. Review current settings\n3. If changes needed → use logc_configure_techlog\\nВсе операции используют настроенный target source_id; конфигурация требует явного RW binding выбранного сервера.",
+      "description": "Прочитать выбранный source logcfg: present возвращает прежний XML; absent — успешный JSON {status: absent, exists: false, source_id, config_path}. Ошибки доступа/I/O не считаются отсутствием.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -239,7 +246,7 @@
     },
     {
       "name": "logc_save_techlog",
-      "description": "Save current technical log configuration as backup (logcfg.xml.OLD).\n\nIMPORTANT: Always save current configuration before making changes to enable restoration later.\n\nThis tool:\n- Reads current logcfg.xml file\n- Creates backup file logcfg.xml.OLD\n- Overwrites existing .OLD file if present\n\nUse this before:\n- Creating new configuration with logc_configure_techlog\n- Making any changes to techlog settings\n\nExample workflow:\n1. Call: logc_save_techlog(config_path='configs/techlog/logcfg.xml')\n2. If successful → proceed with logc_configure_techlog\n3. If file not found → remember 'no config' state\n4. Later → use logc_restore_techlog to restore backup\\nВсе операции используют настроенный target source_id; конфигурация требует явного RW binding выбранного сервера.",
+      "description": "Сохранить исходное состояние выбранного source: present exact bytes→logcfg.xml.OLD; absent→logcfg.xml.OLD.absent. Существующий backup не перезаписывается. Одна exclusive maintenance window, без защиты от параллельных admin edits.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -266,7 +273,7 @@
     },
     {
       "name": "logc_restore_techlog",
-      "description": "Restore technical log configuration from backup (logcfg.xml.OLD).\n\nIMPORTANT: Use this to restore previous configuration after investigation is complete.\n\nThis tool:\n- Checks for logcfg.xml.OLD backup file\n- Removes current logcfg.xml (if exists)\n- Renames .OLD file back to .xml\n\nUse this after:\n- Completing techlog investigation\n- When you need to restore original settings\n\nExample workflow:\n1. After investigation complete\n2. Call: logc_restore_techlog(config_path='configs/techlog/logcfg.xml')\n3. Original configuration restored\n\nIf backup not found → returns error (nothing to restore)\\nВсе операции используют настроенный target source_id; конфигурация требует явного RW binding выбранного сервера.",
+      "description": "Восстановить present raw .OLD либо точное исходное отсутствие по valid .OLD.absent. Backup consumes. Нет backup/конфликт/invalidmarker — ошибка без guessed deletion. Повтор после success возвращает BACKUP_NOT_FOUND.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -26,25 +26,23 @@ func (h *SaveTechLogHandler) SaveTechLog(ctx context.Context, configPath string)
 		configPath = filepath.Join(h.configDir, "logcfg.xml")
 	}
 
-	// Check if source file exists
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		return fmt.Errorf("config file not found: %s (nothing to save)", configPath)
+	present, absent, err := techLogBackupState(configPath)
+	if err != nil {
+		return err
 	}
-
-	// Build backup path
-	backupPath := configPath + ".OLD"
-
-	// Read source file
+	if present || absent {
+		return fmt.Errorf("BACKUP_ALREADY_EXISTS")
+	}
 	data, err := os.ReadFile(configPath)
+	if os.IsNotExist(err) {
+		return writeExclusiveTechLogBackup(configPath+".OLD.absent", []byte(absentTechLogMarker), 0600)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to read config file: %w", err)
 	}
-
-	// Write backup file (overwrite if exists)
-	if err := os.WriteFile(backupPath, data, 0644); err != nil {
-		return fmt.Errorf("failed to write backup file: %w", err)
+	st, err := os.Stat(configPath)
+	if err != nil {
+		return err
 	}
-
-	return nil
+	return writeExclusiveTechLogBackup(configPath+".OLD", data, st.Mode().Perm())
 }
-

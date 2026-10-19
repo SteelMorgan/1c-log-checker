@@ -1,0 +1,19 @@
+# Optional overlay: применять только после infra writer handshake; parser не получает ключ.
+services:
+  mcp-server:
+    environment:
+      ONEC_PROD_LOGCFG_HOST: ${ONEC_PROD_LOGCFG_HOST:?set verified PROD host onec.gbig.internal}
+      ONEC_PROD_LOGCFG_PORT: ${ONEC_PROD_LOGCFG_PORT:-22}
+      ONEC_PROD_LOGCFG_KEY_FILE: /run/mcp-prod-logcfg-writer/id_ed25519
+      ONEC_PROD_LOGCFG_KNOWN_HOSTS_FILE: /run/mcp-prod-logcfg-writer/known_hosts
+    volumes:
+      - type: volume
+        source: onec-logcfg-writer-secrets
+        target: /run/mcp-prod-logcfg-writer
+        read_only: true
+        volume:
+          nocopy: true
+volumes:
+  onec-logcfg-writer-secrets:
+    external: true
+    name: onec-logcfg-writer-secrets

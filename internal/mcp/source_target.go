@@ -2,11 +2,20 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/SteelMorgan/1c-log-checker/internal/handlers"
+	"os"
 	"path/filepath"
 	"strings"
 )
+
+type absentTechLogConfig struct {
+	Status     string `json:"status"`
+	Exists     bool   `json:"exists"`
+	SourceID   string `json:"source_id"`
+	ConfigPath string `json:"config_path"`
+}
 
 func (s *Server) techConfigOperation(ctx context.Context, op string, args map[string]interface{}, params handlers.ConfigureTechLogParams) (interface{}, error) {
 	value := func(k string) (string, error) {
@@ -42,7 +51,11 @@ func (s *Server) techConfigOperation(ctx context.Context, op string, args map[st
 	}
 	switch op {
 	case "get":
-		return s.getTechCfgHandler.GetTechLogConfig(ctx, path)
+		data, err := s.getTechCfgHandler.GetTechLogConfig(ctx, path)
+		if errors.Is(err, os.ErrNotExist) {
+			return absentTechLogConfig{Status: "absent", Exists: false, SourceID: id, ConfigPath: path}, nil
+		}
+		return data, err
 	case "save":
 		e = s.saveTechHandler.SaveTechLog(ctx, path)
 	case "restore":
