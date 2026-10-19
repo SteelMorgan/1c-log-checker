@@ -190,15 +190,6 @@ func (s *ParserService) Start(ctx context.Context) error {
 		} else {
 			log.Info().Int("locations", len(locations)).Msg("Found event log locations")
 
-			if s.cfg.InitialOffsetMode == "tail" {
-				store, ok := s.offsetStore.(*offset.BoltDBStore)
-				if !ok {
-					return fmt.Errorf("tail mode requires BoltDB offsets")
-				}
-				if err := eventlog.InitializeTailRoots(ctx, store, s.cfg.InitialOffsetRoots, locations); err != nil {
-					return fmt.Errorf("initialize eventlog tail: %w", err)
-				}
-			}
 			// Каноническая атрибуция из trusted source/IB mapping до записи новых строк.
 			cm, mapErr := mapping.LoadClusterMap(s.cfg.ClusterMapPath)
 			if mapErr != nil {
@@ -214,6 +205,15 @@ func (s *ParserService) Start(ctx context.Context) error {
 				}
 				locations[i].ClusterGUID = canonical
 				locations[i].ClusterName = cm.GetClusterName(canonical)
+			}
+			if s.cfg.InitialOffsetMode == "tail" {
+				store, ok := s.offsetStore.(*offset.BoltDBStore)
+				if !ok {
+					return fmt.Errorf("tail mode requires BoltDB offsets")
+				}
+				if err := eventlog.InitializeTailRoots(ctx, store, s.cfg.InitialOffsetRoots, locations); err != nil {
+					return fmt.Errorf("initialize eventlog tail: %w", err)
+				}
 			}
 			// Start reader for each location
 			for _, loc := range locations {
@@ -626,7 +626,22 @@ func (s *ParserService) createDirectReader(location logreader.LogLocation, clust
 		}
 	}
 
-	return eventlog.NewReaderWithMetricsAndProgress(location.BasePath, location.ClusterGUID, location.InfobaseGUID, clusterName, infobaseName, s.cfg.LogDirs, s.cfg.MaxWorkers, metricsCallback, progressCallback, eventLogOffsetStore, s.workerLimiter)
+	reader, err := eventlog.NewReaderWithMetricsAndProgress(location.BasePath, location.ClusterGUID, location.InfobaseGUID, clusterName, infobaseName, s.cfg.LogDirs, s.cfg.MaxWorkers, metricsCallback, progressCallback, eventLogOffsetStore, s.workerLimiter)
+	if err != nil {
+		return nil, err
+	}
+	if s.cfg.TailForPath(location.BasePath) {
+		store, ok := s.offsetStore.(*offset.BoltDBStore)
+		if !ok {
+			return nil, fmt.Errorf("tail mode requires BoltDB offsets")
+		}
+		reader.SetTailBootstrap(func(ctx context.Context, paths []string) (bool, error) {
+			current := location
+			current.LgpFiles = paths
+			return eventlog.InitializeTailLocation(ctx, store, current)
+		})
+	}
+	return reader, nil
 }
 
 // scanTechLogDir scans a root tech log directory for cluster_guid/infobase_guid subdirectories

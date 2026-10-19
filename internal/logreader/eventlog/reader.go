@@ -38,6 +38,7 @@ type EventLogOffsetStore interface {
 type Reader struct {
 	// Совместимость с существующей tail-настройкой; checkpoint теперь безопасен для всех источников.
 	UseSafeCheckpoints bool
+	tailBootstrap      func(context.Context, []string) (bool, error)
 	basePath           string
 	rescanInterval     time.Duration
 	nameMu             sync.Mutex
@@ -66,6 +67,11 @@ type Reader struct {
 	errChan        chan error                  // Channel for errors
 	doneChan       chan struct{}               // Channel to signal completion
 	ctx            context.Context             // Context for cancellation
+}
+
+// SetTailBootstrap задаётся владельцем reader до Open; новых файлов после snapshot не пропускает.
+func (r *Reader) SetTailBootstrap(fn func(context.Context, []string) (bool, error)) {
+	r.tailBootstrap = fn
 }
 
 // NewReader creates a new event log reader
@@ -209,6 +215,20 @@ func (r *Reader) streamFiles(ctx context.Context) {
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to scan LGP files")
 			return true
+		}
+		// Поздно смонтированная IB получает EOF snapshot до первого enqueue.
+		if r.tailBootstrap != nil {
+			ready, err := r.tailBootstrap(ctx, paths)
+			if err != nil {
+				select {
+				case r.errChan <- err:
+				default:
+				}
+				return false
+			}
+			if !ready {
+				return true
+			}
 		}
 		sort.Strings(paths)
 		for _, path := range paths {
