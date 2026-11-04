@@ -2,8 +2,10 @@ package techlog
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,19 +48,25 @@ type cachedNames struct {
 
 // Tailer tails tech log files with support for rotation and compression
 type Tailer struct {
-	dirPath              string
-	isJSON               bool
-	offsetStore          TechLogOffsetStore
-	currentFile          *os.File
-	reader               io.Reader
-	scanner              *bufio.Scanner
-	lastInode            uint64
-	lastSize             int64
-	currentOffset        *offset.TechLogOffset
-	lineCount            int64
-	batchSize            int  // Number of records before saving offset
-	historyProcessed     bool // Flag to track if historical files have been processed
-	stopCh               chan struct{}
+	dirPath          string
+	isJSON           bool
+	offsetStore      TechLogOffsetStore
+	currentFile      *os.File
+	reader           io.Reader
+	scanner          *bufio.Scanner
+	lastInode        uint64
+	lastSize         int64
+	currentOffset    *offset.TechLogOffset
+	lineCount        int64
+	batchSize        int  // Number of records before saving offset
+	historyProcessed bool // Flag to track if historical files have been processed
+	stopCh           chan struct{}
+	//++agent TASK-225 [04.11.2026 16:40:00]
+	streamMu          sync.Mutex
+	files             map[string]*pendingTechLogFile
+	lastFileDiscovery time.Time
+	fileCursor        int
+	//++agent TASK-225
 	onHistoricalComplete func(filesCount int) // Callback called after historical files processing completes, receives files count
 	maxWorkers           int                  // Max parallel workers for historical file processing
 	workerLimiter        *workerlimit.Limiter // Global limiter across all tailers/readers (optional)
@@ -220,6 +228,9 @@ func (t *Tailer) Start(ctx context.Context, handler func(*domain.TechLogRecord) 
 		// where we know the actual count
 	}
 
+	//++agent TASK-225 [04.11.2026 16:40:00]
+	defer t.checkpointPendingFiles()
+	//++agent TASK-225
 	// Switch to live tailing mode
 	ticker := time.NewTicker(500 * time.Millisecond) // Poll every 500ms for <1s latency
 	defer ticker.Stop()
@@ -249,7 +260,9 @@ func (t *Tailer) Stop() error {
 }
 
 // processNewRecords processes new records from the latest log file
-func (t *Tailer) processNewRecords(ctx context.Context, handler func(*domain.TechLogRecord) error) error {
+// **agent TASK-225 [04.11.2026 16:40:00]
+// Прежний latest-only reader сохранён; рабочий путь использует все файлы и точные checkpoints.
+func (t *Tailer) processNewRecordsPrevious(ctx context.Context, handler func(*domain.TechLogRecord) error) error {
 	// Find the latest log file
 	latestFile, err := t.findLatestLogFile()
 	if err != nil {
@@ -507,7 +520,9 @@ type fileWithTimestamp struct {
 }
 
 // processHistoricalFiles processes all historical log files with parallel workers
-func (t *Tailer) processHistoricalFiles(ctx context.Context, handler func(*domain.TechLogRecord) error) error {
+// **agent TASK-225 [04.11.2026 16:40:00]
+// Прежний исторический pool не запускается параллельно новому последовательному reader.
+func (t *Tailer) processHistoricalFilesPrevious(ctx context.Context, handler func(*domain.TechLogRecord) error) error {
 	log.Info().Str("dir", t.dirPath).Msg("Processing historical log files")
 
 	files, err := t.findAllLogFiles()
@@ -1022,3 +1037,390 @@ func (t *Tailer) saveOffset(ctx context.Context, filePath string, fileSize int64
 
 	return nil
 }
+
+// ++agent TASK-225 [04.11.2026 16:40:00]
+// Приём handler и durable checkpoint разделены: повтор flush не вызывает handler второй раз.
+type pendingTechLogFile struct {
+	info                os.FileInfo
+	committed, accepted int64
+	lines               int64
+	lastSize            int64
+	lastMod             time.Time
+	retryAt             time.Time
+	oversized           *oversizedTechLogFrame
+}
+
+const techLogReadBudget = 1024 * 1024
+
+func (t *Tailer) processHistoricalFiles(ctx context.Context, handler func(*domain.TechLogRecord) error) error {
+	err := t.processPendingFiles(ctx, handler, true)
+	if t.onHistoricalComplete != nil {
+		t.onHistoricalComplete(len(t.files))
+	}
+	return err
+}
+
+func (t *Tailer) processNewRecords(ctx context.Context, handler func(*domain.TechLogRecord) error) error {
+	return t.processPendingFiles(ctx, handler, false)
+}
+
+func (t *Tailer) processPendingFiles(ctx context.Context, handler func(*domain.TechLogRecord) error, initial bool) error {
+	t.streamMu.Lock()
+	defer t.streamMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.files == nil {
+		t.files = make(map[string]*pendingTechLogFile)
+	}
+	// Обнаружение имён реже чтения append: SSHFS не обязан доставлять filesystem notifications.
+	if initial || t.lastFileDiscovery.IsZero() || time.Since(t.lastFileDiscovery) >= 2*time.Second {
+		paths, err := t.findAllLogFiles()
+		if err != nil {
+			return err
+		}
+		for _, path := range paths {
+			if _, exists := t.files[path]; exists {
+				continue
+			}
+			state := &pendingTechLogFile{lastSize: -1}
+			if t.offsetStore != nil {
+				saved, err := t.offsetStore.GetTechLogOffset(ctx, path)
+				if err != nil {
+					return err
+				}
+				if saved != nil {
+					state.committed = saved.OffsetBytes
+					state.accepted = saved.OffsetBytes
+					state.lines = saved.LastLine
+				}
+			}
+			t.files[path] = state
+		}
+		t.lastFileDiscovery = time.Now()
+	}
+	paths := make([]string, 0, len(t.files))
+	for path := range t.files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	if len(paths) == 0 {
+		return nil
+	}
+	limit := 16
+	if initial {
+		limit = len(paths)
+	}
+	reads := 0
+	start := t.fileCursor % len(paths)
+	var firstErr error
+	for i := 0; i < len(paths); i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		index := (start + i) % len(paths)
+		path := paths[index]
+		state := t.files[path]
+		t.fileCursor = (index + 1) % len(paths)
+		if time.Now().Before(state.retryAt) {
+			continue
+		}
+		info, err := os.Stat(path)
+		if os.IsNotExist(err) && state.accepted == state.committed {
+			delete(t.files, path)
+			continue
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			state.retryAt = time.Now().Add(5 * time.Second)
+			continue
+		}
+		replaced := state.info != nil && !os.SameFile(state.info, info)
+		if replaced || info.Size() < state.accepted {
+			// Нельзя уронить уже принятый префикс прежнего поколения при замене файла.
+			if err := t.checkpointFile(ctx, path, state); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			state.committed = 0
+			state.accepted = 0
+			state.lines = 0
+			state.lastSize = -1
+			state.oversized = nil
+		}
+		// Uncommitted scan cursor не должен пережить усечение ещё не принятого хвоста.
+		if state.oversized != nil && info.Size() < state.oversized.scanOffset {
+			state.oversized = nil
+			state.lastSize = -1
+		}
+		state.info = info
+		pending := state.accepted > state.committed
+		unchanged := state.lastSize == info.Size() && state.lastMod.Equal(info.ModTime())
+		if !pending && unchanged {
+			continue
+		}
+		if t.workerLimiter != nil {
+			if err := t.workerLimiter.Acquire(ctx); err != nil {
+				return err
+			}
+		}
+		err = t.readPendingFile(ctx, path, state, handler)
+		if t.workerLimiter != nil {
+			t.workerLimiter.Release()
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			state.retryAt = time.Now().Add(5 * time.Second)
+		}
+		reads++
+		if reads >= limit {
+			break
+		}
+	}
+	return firstErr
+}
+
+// Полный frame может включать LF внутри quoted property. Незавершённый suffix не подтверждается.
+// После превышения cap сохраняется только boundary state/cursor, без содержимого frame.
+type techLogFrameBoundary struct {
+	quote        byte
+	quotePending bool
+	valueStart   bool
+}
+
+type oversizedTechLogFrame struct {
+	startOffset, scanOffset int64
+	boundary                techLogFrameBoundary
+}
+
+func (b *techLogFrameBoundary) append(piece []byte, isJSON bool) bool {
+	if !isJSON {
+		for _, c := range piece {
+			if b.quote != 0 {
+				if !b.quotePending {
+					if c == b.quote {
+						b.quotePending = true
+					}
+					continue
+				}
+				if c == b.quote {
+					b.quotePending = false // Удвоенная quote может пересечь границу read budget.
+					continue
+				}
+				b.quote = 0
+				b.quotePending = false
+			}
+			if b.valueStart {
+				if c == ' ' || c == '\t' {
+					continue
+				}
+				if c == '\'' || c == '"' {
+					b.quote = c
+				}
+				b.valueStart = false
+			} else if c == '=' {
+				b.valueStart = true
+			}
+		}
+	}
+	// JSONL LF — граница записи; validity проверяет parser, а не boundary detector.
+	return len(piece) > 0 && piece[len(piece)-1] == '\n' && (isJSON || b.quote == 0)
+}
+
+func completeTechLogFrame(frame []byte, isJSON bool) bool {
+	var boundary techLogFrameBoundary
+	return boundary.append(frame, isJSON)
+}
+
+func (t *Tailer) readPendingFile(ctx context.Context, path string, state *pendingTechLogFile, handler func(*domain.TechLogRecord) error) (retErr error) {
+	if err := t.checkpointFile(ctx, path, state); err != nil {
+		return err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	// Сохраняется прежний per-file callback: новая схема чтения не должна отключать его.
+	started := time.Now()
+	linesAtStart := state.lines
+	defer func() {
+		parsed := state.lines - linesAtStart
+		if t.metricsCallback == nil || parsed == 0 {
+			return
+		}
+		ended := time.Now()
+		duration := ended.Sub(started)
+		cl, ib, _ := ExtractGUIDsFromPath(path)
+		cn, in := t.getNamesByGUID(cl, ib)
+		metrics := &domain.ParserMetrics{
+			Timestamp: ended, ParserType: "tech_log", ClusterGUID: cl, ClusterName: cn,
+			InfobaseGUID: ib, InfobaseName: in, FilePath: path, FileName: filepath.Base(path),
+			FilesProcessed: 1, RecordsParsed: uint64(parsed), ParsingTimeMs: uint64(duration.Milliseconds()),
+			RecordsPerSecond: float64(parsed) / duration.Seconds(), StartTime: started, EndTime: ended,
+			FileReadingTimeMs: uint64(duration.Milliseconds()), RecordParsingTimeMs: uint64(duration.Milliseconds()),
+		}
+		if err := t.metricsCallback(metrics); err != nil {
+			log.Warn().Msg("Failed to write file parser metrics")
+		}
+	}()
+	// В checkpoint попадают только bytes законченных и принятых frames, а не read-ahead файла.
+	offsetAtStart := state.accepted
+	frameStart := state.accepted
+	var boundary techLogFrameBoundary
+	if state.oversized != nil {
+		offsetAtStart = state.oversized.scanOffset
+		frameStart = state.oversized.startOffset
+		boundary = state.oversized.boundary
+	}
+	reader := bufio.NewReader(io.NewSectionReader(file, offsetAtStart, techLogReadBudget+1))
+	fileTime, err := ExtractTimestampFromFilename(path)
+	if err != nil {
+		fileTime = info.ModTime()
+	}
+	cl, ib, err := ExtractGUIDsFromPath(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		checkpointCtx := ctx
+		if ctx.Err() != nil {
+			var cancel context.CancelFunc
+			checkpointCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+		}
+		if err := t.checkpointFile(checkpointCtx, path, state); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+	var frame []byte
+	var consumed int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		piece, readErr := reader.ReadString('\n')
+		consumed += int64(len(piece))
+		frameEnd := offsetAtStart + consumed
+		complete := boundary.append([]byte(piece), t.isJSON)
+		if state.oversized != nil || frameEnd-frameStart > techLogReadBudget {
+			// Drain идёт тем же bounded бюджетом, но payload больше не накапливается.
+			frame = nil
+			state.oversized = &oversizedTechLogFrame{startOffset: frameStart, scanOffset: frameEnd, boundary: boundary}
+		} else {
+			frame = append(frame, piece...)
+		}
+		if complete {
+			// Только законченный frame можно явно пропустить; partial quoted EOF остаётся pending.
+			if state.oversized != nil {
+				recordType := "text"
+				if t.isJSON {
+					recordType = "json"
+				}
+				log.Error().Str("file", path).Int64("offset_bytes", frameStart).
+					Str("record_type", recordType).Str("error_class", "complete_frame_oversized").
+					Msg("Skipping complete oversized tech log frame")
+			} else if len(bytes.TrimSpace(frame)) > 0 {
+				raw := strings.TrimSuffix(strings.TrimSuffix(string(frame), "\n"), "\r")
+				var record *domain.TechLogRecord
+				recordType := "text"
+				if t.isJSON {
+					recordType = "json"
+					record, err = ParseJSONLine(raw)
+				} else {
+					record, err = ParseTextLine(raw, fileTime)
+				}
+				if err != nil {
+					// Parser error может содержать payload: выводим только безопасную классификацию.
+					log.Error().Str("file", path).Int64("offset_bytes", frameStart).
+						Str("record_type", recordType).Str("error_class", "complete_frame_parse_failure").
+						Msg("Skipping complete malformed tech log frame")
+				} else {
+					record.ClusterGUID = cl
+					record.InfobaseGUID = ib
+					record.ClusterName, record.InfobaseName = t.getNamesByGUID(cl, ib)
+					if err = handler(record); err != nil {
+						return fmt.Errorf("tech log handler rejected record")
+					}
+					state.lines++
+				}
+			}
+			// Пустой/невалидный complete frame обработан; valid downstream reject сюда не попадает.
+			state.accepted = frameEnd
+			state.oversized = nil
+			frame = frame[:0]
+			frameStart = frameEnd
+			boundary = techLogFrameBoundary{}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				return readErr
+			}
+			break
+		}
+		if consumed >= techLogReadBudget {
+			break
+		}
+	}
+	// Partial хвост не считается ошибкой и перечитывается после изменения metadata.
+	state.lastSize = info.Size()
+	state.lastMod = info.ModTime()
+	state.retryAt = time.Time{}
+	// При бюджетном выходе прочитан ещё не весь файл: следующий проход продолжает его.
+	if offsetAtStart+consumed < info.Size() {
+		state.lastSize = -1
+	}
+	return nil
+}
+
+func (t *Tailer) checkpointFile(ctx context.Context, path string, state *pendingTechLogFile) error {
+	if state.accepted == state.committed {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.progressCallback != nil {
+		cl, ib, _ := ExtractGUIDsFromPath(path)
+		cn, in := t.getNamesByGUID(cl, ib)
+		size := state.accepted
+		if state.info != nil {
+			size = state.info.Size()
+		}
+		p := &domain.FileReadingProgress{Timestamp: time.Now(), ParserType: "tech_log", ClusterGUID: cl, InfobaseGUID: ib, ClusterName: cn, InfobaseName: in, FilePath: path, FileName: filepath.Base(path), FileSizeBytes: uint64(size), OffsetBytes: uint64(state.accepted), RecordsParsed: uint64(state.lines), LastTimestamp: time.Now()}
+		if err := t.progressCallback(p); err != nil {
+			return err
+		}
+	}
+	if t.offsetStore != nil {
+		if err := t.offsetStore.SaveTechLogOffset(ctx, &offset.TechLogOffset{FilePath: path, OffsetBytes: state.accepted, LastTimestamp: time.Now(), LastLine: state.lines}); err != nil {
+			return err
+		}
+	}
+	state.committed = state.accepted
+	return nil
+}
+
+func (t *Tailer) checkpointPendingFiles() {
+	t.streamMu.Lock()
+	defer t.streamMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for path, state := range t.files {
+		if err := t.checkpointFile(ctx, path, state); err != nil {
+			log.Error().Err(err).Msg("Tech log checkpoint remains pending")
+		}
+	}
+}
+
+//++agent TASK-225

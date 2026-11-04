@@ -51,6 +51,9 @@ type ParserService struct {
 	successRecords int64
 
 	wg sync.WaitGroup
+	//++agent TASK-225 [04.11.2026 16:45:00]
+	techLogWG sync.WaitGroup
+	//++agent TASK-225
 }
 
 // NewParserService creates a new parser service
@@ -226,28 +229,16 @@ func (s *ParserService) Start(ctx context.Context) error {
 		}
 	}
 
-	// Start tech log tailers
-	// Scan each tech log directory for cluster_guid/infobase_guid subdirectories
-	for _, rootDir := range s.cfg.TechLogDirs {
-		techLogDirs, err := s.scanTechLogDir(rootDir)
-		if err != nil {
-			log.Warn().Err(err).Str("root_dir", rootDir).Msg("Failed to scan tech log directory")
-			continue
-		}
-
-		log.Info().
-			Str("root_dir", rootDir).
-			Int("found_dirs", len(techLogDirs)).
-			Msg("Found tech log directories")
-
-		for _, dir := range techLogDirs {
-			s.wg.Add(1)
-			go func(directory string) {
-				defer s.wg.Done()
-				s.runTechLogTailer(ctx, directory)
-			}(dir)
-		}
-	}
+	//**agent TASK-225 [04.11.2026 16:45:00]
+	// UUID-каталоги возникают при первом включении ТЖ, уже после запуска parser.
+	s.wg.Add(1)
+	s.techLogWG.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer s.techLogWG.Done()
+		s.discoverTechLogTailers(ctx, 30*time.Second, s.runTechLogTailer)
+	}()
+	//**agent TASK-225
 
 	log.Info().Msg("Parser service workers started")
 
@@ -265,6 +256,10 @@ func (s *ParserService) Start(ctx context.Context) error {
 func (s *ParserService) Stop() error {
 	log.Info().Msg("Parser service stopping...")
 
+	//++agent TASK-225 [04.11.2026 16:45:00]
+	// Только techlog workers должны закончить bounded checkpoint до закрытия writer.
+	s.techLogWG.Wait()
+	//++agent TASK-225
 	// Flush pending batches first
 	if s.writer != nil {
 		if err := s.writer.Close(); err != nil {
@@ -774,6 +769,12 @@ func (s *ParserService) runTechLogTailer(ctx context.Context, dir string) {
 		progressCallback = func(progress *domain.FileReadingProgress) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
+			//++agent TASK-225 [04.11.2026 16:45:00]
+			// CH принимает префикс до persistent offset; progress остаётся advisory.
+			if err := s.writer.Flush(ctx); err != nil {
+				return err
+			}
+			//++agent TASK-225
 			err := s.writer.WriteFileReadingProgress(ctx, progress)
 			if err != nil {
 				log.Warn().
@@ -781,7 +782,7 @@ func (s *ParserService) runTechLogTailer(ctx context.Context, dir string) {
 					Str("file", progress.FileName).
 					Msg("Failed to write file reading progress")
 			}
-			return err
+			return nil
 		}
 	}
 
@@ -888,6 +889,10 @@ func (s *ParserService) runTechLogTailer(ctx context.Context, dir string) {
 	for {
 		select {
 		case <-ctx.Done():
+			//++agent TASK-225 [04.11.2026 16:45:00]
+			// Вложенный reader завершает checkpoint до закрытия writer/store.
+			<-done
+			//++agent TASK-225
 			return
 		case err := <-done:
 			if err != nil {
@@ -915,3 +920,104 @@ func (s *ParserService) runTechLogTailer(ctx context.Context, dir string) {
 		}
 	}
 }
+
+// ++agent TASK-225 [04.11.2026 16:45:00]
+// Discovery читает лишь два UUID-уровня; содержимое файлов принадлежит одному tailer на путь.
+func (s *ParserService) discoverTechLogTailers(ctx context.Context, interval time.Duration, run func(context.Context, string)) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	var cm *mapping.ClusterMap
+	if s.cfg.ClusterMapPath != "" {
+		var err error
+		cm, err = mapping.LoadClusterMap(s.cfg.ClusterMapPath)
+		if err != nil {
+			log.Error().Msg("Tech log discovery source mapping unavailable")
+			return
+		}
+		if len(cm.Targets) > 0 {
+			if _, err = mapping.NewSourceRegistry(cm, s.cfg.SourcesFile, s.cfg.TechLogConfigDir, s.cfg.TechLogDirs); err != nil {
+				log.Error().Msg("Tech log discovery source binding unavailable")
+				return
+			}
+		}
+	}
+	allowed := func(root, path string) bool {
+		if cm == nil || len(cm.Targets) == 0 {
+			return true
+		}
+		cl, ib, err := techlog.ExtractGUIDsFromPath(path)
+		if err != nil || cm.GetClusterGUIDForInfobase(ib) != cl {
+			return false
+		}
+		for _, target := range cm.Targets {
+			if filepath.Clean(target.ParserTechlogRoot) != filepath.Clean(root) {
+				continue
+			}
+			for _, allowedCluster := range target.Clusters {
+				if allowedCluster == cl {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	active := make(map[string]struct{})
+	finished := make(chan string)
+	var workers sync.WaitGroup
+	discover := func() {
+		for _, root := range s.cfg.TechLogDirs {
+			dirs, err := s.scanTechLogDir(root)
+			if err != nil {
+				log.Warn().Msg("Tech log root discovery unavailable")
+				continue
+			}
+			for _, dir := range dirs {
+				if ctx.Err() != nil {
+					return
+				}
+				if !allowed(root, dir) {
+					continue
+				}
+				// Root aliases не должны запускать два reader на один UUID-каталог.
+				real, err := filepath.EvalSymlinks(dir)
+				if err != nil {
+					continue
+				}
+				key, err := filepath.Abs(real)
+				if err != nil {
+					continue
+				}
+				if _, exists := active[key]; exists {
+					continue
+				}
+				active[key] = struct{}{}
+				workers.Add(1)
+				go func(path string) {
+					defer workers.Done()
+					run(ctx, path)
+					select {
+					case finished <- path:
+					case <-ctx.Done():
+					}
+				}(key)
+			}
+		}
+	}
+	discover()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			workers.Wait()
+			return
+		case path := <-finished:
+			delete(active, path)
+		case <-ticker.C:
+			discover()
+		}
+	}
+}
+
+//++agent TASK-225
