@@ -2,6 +2,9 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:latest
     container_name: 1c-log-clickhouse
+    # RAM ceiling for the log store: pinned in source instead of docker update.
+    mem_limit: ${CLICKHOUSE_MEMORY_LIMIT:-5g}
+    memswap_limit: ${CLICKHOUSE_MEMORY_SWAP_LIMIT:-5g}
     ports:
       - "8123:8123"  # HTTP
       - "9000:9000"  # Native
@@ -40,8 +43,8 @@ services:
       dockerfile: deploy/docker/Dockerfile.parser
     container_name: 1c-log-parser
     cpus: ${PARSER_CPUS:-4}
-    mem_limit: ${PARSER_MEMORY_LIMIT:-10g}
-    memswap_limit: ${PARSER_MEMORY_SWAP_LIMIT:-12g}
+    mem_limit: ${PARSER_MEMORY_LIMIT:-4g}
+    memswap_limit: ${PARSER_MEMORY_SWAP_LIMIT:-6g}
     depends_on:
       clickhouse:
         condition: service_healthy
