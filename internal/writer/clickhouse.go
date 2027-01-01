@@ -1111,7 +1111,47 @@ func (w *ClickHouseWriter) flushTechLogSnapshot(ctx context.Context, batchSnapsh
 	// Measure writing time separately
 	writingStartTime := time.Now()
 
-	batch, err := w.conn.PrepareBatch(ctx, "INSERT INTO logs.tech_log")
+	batch, err := w.conn.PrepareBatch(ctx, `INSERT INTO logs.tech_log (
+		ts, duration, name, level, depth, process, os_thread, client_id, session_id, transaction_id, usr,
+		app_id, connection_id, interface, method, call_id, cluster_guid, cluster_name, infobase_guid,
+		infobase_name, raw_line, sql, plan_sql_text, rows, rows_affected, dbms, database, dbpid, db_copy,
+		n_params, mdx, db_conn_id, db_conn_str, db_usr, query, sdbl, query_fields, exception,
+		exception_descr, exception_context, func, line, file, module, os_exception, locks, regions,
+		wait_connections, lka, lkp, lkpid, lkaid, lksrc, lkpto, lkato, deadlock_connection_intersections,
+		server, port, sync_port, connection, h_result_oledb, h_result_nc2005, h_result_nc2008,
+		h_result_nc2012, session_nmb, seance_id, proc_id, pid, process_name, p_process_name,
+		src_process_name, finish, exit_code, run_as, m_name, i_name, dst_client_id, ret_excp, memory,
+		memory_peak, cluster_event, cluster, ib, ref, connections, conn_limit, infobases, ib_limit,
+		dst_addr, dst_id, dst_pid, dst_srv, src_addr, src_id, src_pid, src_srv, src_url, my_ver, src_ver,
+		registered, obsolete, released, reason, request, service_name, application_ext, need_resync,
+		new_service_data_directory, old_service_data_directory, server_computer_name, proc_url, agent_url,
+		admin, action, sz, szd, cn, cnd, memory_limits, excess_duration_sec, excess_start_time, free_memory,
+		total_memory, safe_limit, attn_info, attn_pid, attn_process_id, attn_server_id, attn_url, lic_res,
+		hasp_id, ftext_state, av_mem, background_job_created, memory_used, failed_jobs_count,
+		total_jobs_count, job_canceled_by_load_limit, min_data_id, ftext_files, ftext_files_count,
+		ftext_files_total_size, ftext_folder, ftext_time, ftext_file, ftext_info, ftext_result,
+		ftext_separation, ftext_sep_id, ftext_word, find_by_string, input_text, find_ticks, ftext_ticks,
+		ftext_search_count, ftext_result_count, search_by_mask, too_many_results, fill_refs_present,
+		fts_job_id, fts_log_from, fts_log_to, fts_fixed_state, fts_record_count, fts_total_records,
+		fts_table_count, fts_table_name, fts_table_code, fts_table_ref, fts_metadata_id, fts_record_ref,
+		fts_full_key, fts_reindex_count, fts_skipped_records, fts_parallelism, store_id, store_size,
+		storage_guid, backup_file_name, backup_base_file_name, backup_type, minimal_write_size,
+		read_only_mode, use_mode, sdgc_instance_id, sdgc_method, sdgc_files_size, sdgc_used_size,
+		sdgc_copy_bytes, sdgc_lock_duration, addin_classes, addin_location, addin_method_name,
+		addin_message, addin_source, addin_type, addin_result, addin_crashed, addin_error_descr,
+		system_class, system_component, system_file, system_line, system_txt, eventlog_file_name,
+		eventlog_cpu_time, eventlog_os_thread, eventlog_packet_count, video_connection, video_status,
+		video_stream_type, video_value, video_cpu, video_queue_length, video_in_message, video_out_message,
+		video_direction, video_type, stt_id, stt_key, stt_model_id, stt_path, stt_audio_encoding,
+		stt_frames, stt_contexts, stt_contexts_only, stt_recording, stt_status, stt_phrase, stt_rx_acoustic,
+		stt_rx_grammar, stt_rx_language, stt_rx_location, stt_rx_sample_rate, stt_rx_version,
+		stt_tx_acoustic, stt_tx_grammar, stt_tx_language, stt_tx_location, stt_tx_sample_rate,
+		stt_tx_version, vrs_uri, vrs_method, vrs_headers, vrs_body, vrs_status, vrs_phrase,
+		sinteg_srvc_name, sinteg_ext_srvc_url, sinteg_ext_srvc_usr, mail_message_uid, mail_method,
+		win_cert_certificate, win_cert_error_code, dhist_description, conf_load_action, report,
+		t_application_name, t_client_id, t_computer_name, t_connect_id, host, val, err, calls, in_bytes,
+		out_bytes, duration_us, property_key, property_value, record_hash, raw_line_normalized
+	)`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare batch: %w", err)
 	}
