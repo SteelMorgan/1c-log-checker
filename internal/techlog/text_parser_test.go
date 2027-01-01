@@ -1,6 +1,7 @@
 package techlog
 
 import (
+	"strings"
 	"testing"
 	"time"
 	
@@ -158,3 +159,28 @@ func TestParseProperties(t *testing.T) {
 	}
 }
 
+func TestParseTextLine_BOM(t *testing.T) {
+	fileTimestamp := time.Date(2025, 11, 13, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		line string
+	}{
+		{name: "hierarchical format", line: "\ufeff45:31.831006-1,SCALL,0,level=INFO,process=rphost"},
+		{name: "plain format", line: "\ufeff2023-08-01T15:01:45.259000-14998,SCALL,0,level=INFO,process=1cv8c"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			record, err := ParseTextLine(tt.line, fileTimestamp)
+			if err != nil {
+				t.Fatalf("the first record of a file is lost: %v", err)
+			}
+			if record.Name != "SCALL" {
+				t.Errorf("expected Name=SCALL, got %s", record.Name)
+			}
+			if strings.HasPrefix(record.RawLine, "\ufeff") {
+				t.Error("BOM stays in RawLine")
+			}
+		})
+	}
+}
