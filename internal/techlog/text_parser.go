@@ -14,6 +14,9 @@ import (
 // Supports both hierarchical (mm:ss.micro-dur) and plain (ISO timestamp) formats
 // fileTimestamp is used for hierarchical format to extract full date from filename
 func ParseTextLine(line string, fileTimestamp time.Time) (*domain.TechLogRecord, error) {
+	// 1C starts every log file with a BOM (Byte Order Mark): without this the first record of the file is lost
+	line = strings.TrimPrefix(line, "\ufeff")
+
 	if line == "" {
 		return nil, fmt.Errorf("empty line")
 	}
