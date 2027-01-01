@@ -416,6 +416,10 @@ func (m *MCPProtocol) handleGetEventLogTool(ctx context.Context, args map[string
 }
 
 func (m *MCPProtocol) handleGetTechLogTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return m.server.techLogHandler.GetTechLog(ctx, techLogParams(args))
+}
+
+func techLogParams(args map[string]interface{}) handlers.TechLogParams {
 	params := handlers.TechLogParams{}
 
 	if v, ok := args["cluster_guid"].(string); ok {
@@ -425,13 +429,17 @@ func (m *MCPProtocol) handleGetTechLogTool(ctx context.Context, args map[string]
 		params.InfobaseGUID = v
 	}
 	if v, ok := args["from"].(string); ok {
-		if t, err := time.Parse(time.RFC3339, v); err == nil {
+		if t, err := parseTime(v); err == nil {
 			params.From = t
+		} else {
+			log.Warn().Err(err).Str("input", v).Msg("Failed to parse 'from', ignoring")
 		}
 	}
 	if v, ok := args["to"].(string); ok {
-		if t, err := time.Parse(time.RFC3339, v); err == nil {
+		if t, err := parseTime(v); err == nil {
 			params.To = t
+		} else {
+			log.Warn().Err(err).Str("input", v).Msg("Failed to parse 'to', ignoring")
 		}
 	}
 	if v, ok := args["name"].(string); ok {
@@ -449,7 +457,7 @@ func (m *MCPProtocol) handleGetTechLogTool(ctx context.Context, args map[string]
 		params.Limit = int(v)
 	}
 
-	return m.server.techLogHandler.GetTechLog(ctx, params)
+	return params
 }
 
 func (m *MCPProtocol) handleConfigureTechLogTool(ctx context.Context, args map[string]interface{}) (interface{}, error) {
